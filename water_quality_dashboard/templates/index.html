@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IoT Water Quality Monitoring Dashboard | Live pH, Turbidity &amp; Temperature</title>
+    <meta name="description" content="Live IoT-Based Low-Cost Water Quality Monitoring System dashboard displaying real-time ESP32 pH, turbidity (NTU), and temperature telemetry with WHO/BIS drinking water screening benchmarks.">
+    <meta name="keywords" content="IoT water quality monitoring, ESP32 water quality dashboard, pH turbidity temperature monitor, smart water quality engineering project">
+    <meta name="robots" content="index, follow">
+    <meta property="og:title" content="IoT Water Quality Monitoring Dashboard | ESP32 Telemetry">
+    <meta property="og:description" content="Real-time ESP32 water quality telemetry monitoring pH, turbidity (NTU), and water temperature with live Chart.js analytics and CSV export.">
+    <meta property="og:type" content="website">
+    <!-- Favicon (SVG Data URI) -->
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>💧</text></svg>">
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+    <!-- Chart.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <!-- Custom CSS -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Top Navigation / Header -->
+        <header class="app-header">
+            <div class="header-left">
+                <div class="project-badge">
+                    <span class="badge-icon">💧</span>
+                    <span class="badge-text">FINAL YEAR ENGINEERING PROJECT</span>
+                </div>
+                <h1 class="project-title">IoT-Based Low-Cost Water Quality Monitoring System</h1>
+                <p class="project-subtitle">
+                    Real-Time Microcontroller Sensor Telemetry &amp; Water Analysis Dashboard
+                </p>
+            </div>
+
+            <div class="header-right">
+                <!-- ESP32 Hardware Status Card -->
+                <div class="connection-pill" id="esp32StatusPill">
+                    <span class="status-indicator-dot offline" id="statusDot"></span>
+                    <div class="status-details">
+                        <span class="status-label">ESP32 HARDWARE:</span>
+                        <span class="status-value" id="esp32StatusText">Offline</span>
+                    </div>
+                </div>
+
+                <!-- Live Stream Status Pill -->
+                <div class="stream-pill" id="streamPill">
+                    <span class="stream-icon" id="streamIcon">📡</span>
+                    <span class="stream-text" id="streamText">AWAITING ESP32</span>
+                </div>
+
+                <!-- 16x2 I2C LCD Display Mirror -->
+                <div class="lcd-mirror-box" id="lcdMirrorBox" title="Hardware 16x2 I2C LCD Live Display Mirror">
+                    <div class="lcd-mirror-screen">
+                        <div class="lcd-line" id="lcdLine1">pH:--   T:-- °C</div>
+                        <div class="lcd-line" id="lcdLine2">Tu:--   Web:WAIT</div>
+                    </div>
+                    <span class="lcd-mirror-title">16x2 I2C LCD MIRROR</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- Preview Mode Warning Banner (Shown only when in preview/sample mode) -->
+        <div class="preview-mode-banner" id="previewBanner" style="display: none;">
+            <div class="banner-content">
+                <span class="banner-icon">⚠️</span>
+                <div class="banner-text">
+                    <strong>PREVIEW MODE (SAMPLE DATA DEMONSTRATION):</strong>
+                    Sensor readings currently displayed are simulated sample values for previewing and verifying dashboard UI behavior. Real ESP32 telemetry will automatically override preview mode when connected.
+                </div>
+                <button class="btn-sm btn-ghost" id="bannerDisablePreviewBtn">Exit Preview Mode</button>
+            </div>
+        </div>
+
+        <!-- System Offline Alert Banner (Shown when ESP32 hasn't sent data for > 8s in live mode) -->
+        <div class="offline-alert-banner" id="offlineAlertBanner" style="display: none;">
+            <div class="banner-content">
+                <span class="banner-icon">🚨</span>
+                <div class="banner-text">
+                    <strong>ESP32 TELEMETRY OFFLINE:</strong>
+                    No data received from ESP32 node within timeout threshold (8s). Check Wi-Fi connection, power supply, and server IP address.
+                </div>
+                <button class="btn-sm btn-outline-light" id="openSetupGuideBtn2">View ESP32 Setup Guide</button>
+            </div>
+        </div>
+
+        <!-- Quick Actions & Controls Bar -->
+        <section class="controls-toolbar">
+            <div class="toolbar-left">
+                <button class="btn btn-primary" id="toggleMonitoringBtn">
+                    <span class="btn-icon" id="toggleMonitoringIcon">⏸</span>
+                    <span id="toggleMonitoringText">Pause Monitoring</span>
+                </button>
+                <button class="btn btn-secondary" id="togglePreviewBtn">
+                    <span class="btn-icon">🧪</span>
+                    <span id="togglePreviewText">Toggle Preview Mode</span>
+                </button>
+                <a href="/api/export-csv" class="btn btn-outline" id="exportCsvBtn" download>
+                    <span class="btn-icon">📥</span>
+                    <span>Download CSV</span>
+                </a>
+                <button class="btn btn-danger-outline" id="resetHistoryBtn">
+                    <span class="btn-icon">🗑️</span>
+                    <span>Reset History</span>
+                </button>
+            </div>
+
+            <div class="toolbar-right">
+                <button class="btn btn-ghost" id="openThresholdsBtn">
+                    <span class="btn-icon">⚙️</span>
+                    <span>Water Standards</span>
+                </button>
+                <button class="btn btn-ghost" id="openSetupGuideBtn">
+                    <span class="btn-icon">📶</span>
+                    <span>ESP32 Wi-Fi Setup</span>
+                </button>
+                <div class="last-sync-widget">
+                    <span class="sync-caption">Last Received:</span>
+                    <span class="sync-time" id="lastDataReceivedTime">Waiting for data...</span>
+                    <span class="sync-ago" id="lastDataReceivedAgo"></span>
+                </div>
+            </div>
+        </section>
+
+        <!-- Scientific Disclaimer & Standards Notice -->
+        <div class="standards-disclaimer-card">
+            <div class="disclaimer-header">
+                <span class="disclaimer-badge">CRITICAL SCIENTIFIC &amp; REGULATORY NOTICE</span>
+            </div>
+            <p class="disclaimer-body">
+                <strong>Thresholds are indicative only:</strong> Evaluation ranges (pH: 6.5–8.5, Turbidity: &lt;5 NTU, Temperature: 20–30°C) represent baseline screening benchmarks based on WHO Guidelines for Drinking-water Quality and Bureau of Indian Standards (BIS IS 10500:2012).
+                <span class="disclaimer-highlight">
+                    IMPORTANT: Do not declare or certify water as potable or safe for human consumption based solely on these three physical parameters.
+                </span>
+                Comprehensive biological cultures (E. coli, coliforms), toxic heavy metal screening, chemical assays, and total dissolved solids (TDS) verification are mandatory under environmental health regulations.
+            </p>
+        </div>
+
+        <!-- Main Sensor Metrics Cards (3 Cards Grid) -->
+        <section class="sensor-cards-grid">
+            <!-- 1. pH Sensor Card -->
+            <div class="sensor-card" id="phCard">
+                <div class="card-header">
+                    <div class="sensor-identity">
+                        <div class="sensor-icon ph-icon">🧪</div>
+                        <div>
+                            <h2 class="sensor-title">Potential of Hydrogen (pH)</h2>
+                            <span class="sensor-subtitle">Acidity / Alkalinity Balance</span>
+                        </div>
+                    </div>
+                    <span class="status-chip chip-error" id="phStatusChip">Offline</span>
+                </div>
+
+                <div class="card-body">
+                    <div class="reading-row">
+                        <div class="reading-value" id="phValue">--.--</div>
+                        <div class="reading-unit">pH</div>
+                    </div>
+                    <p class="status-interpretation" id="phInterpretation">
+                        Waiting for initial telemetry packet...
+                    </p>
+
+                    <!-- Gauge Progress Visualizer -->
+                    <div class="gauge-container">
+                        <div class="gauge-track ph-track">
+                            <div class="gauge-marker" id="phMarker" style="left: 50%;"></div>
+                            <div class="gauge-safe-zone" style="left: 46.4%; width: 14.3%;" title="Acceptable Range (6.5 - 8.5)"></div>
+                        </div>
+                        <div class="gauge-labels">
+                            <span>0 (Acidic)</span>
+                            <span class="target-label">6.5 - 8.5 Ideal</span>
+                            <span>14 (Alkaline)</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card-footer">
+                    <div class="footer-stat">
+                        <span class="stat-label">Min:</span>
+                        <span class="stat-val" id="phMin">--</span>
+                    </div>
+                    <div class="footer-stat">
+                        <span class="stat-label">Max:</span>
+                        <span class="stat-val" id="phMax">--</span>
+                    </div>
+                    <div class="footer-stat">
+                        <span class="stat-label">Standard:</span>
+                        <span class="stat-val">6.5 – 8.5</span>
+                    </div>
+                    <div class="sensor-port-tag">ESP32 Pin: ADC1 (GPIO 34)</div>
+                </div>
+            </div>
+
+            <!-- 2. Turbidity Sensor Card -->
+            <div class="sensor-card" id="turbidityCard">
+                <div class="card-header">
+                    <div class="sensor-identity">
+                        <div class="sensor-icon turb-icon">🌊</div>
+                        <div>
+                            <h2 class="sensor-title">Turbidity</h2>
+                            <span class="sensor-subtitle">Water Clarity &amp; Suspended Solids</span>
+                        </div>
+                    </div>
+                    <span class="status-chip chip-error" id="turbidityStatusChip">Offline</span>
+                </div>
+
+                <div class="card-body">
+                    <div class="reading-row">
+                        <div class="reading-value" id="turbidityValue">--.--</div>
+                        <div class="reading-unit">NTU</div>
+                    </div>
+                    <p class="status-interpretation" id="turbidityInterpretation">
+                        Waiting for initial telemetry packet...
+                    </p>
+
+                    <!-- Gauge Progress Visualizer -->
+                    <div class="gauge-container">
+                        <div class="gauge-track turb-track">
+                            <div class="gauge-marker" id="turbMarker" style="left: 12%;"></div>
+                            <div class="gauge-safe-zone" style="left: 0%; width: 50%;" title="Acceptable Range (≤ 5.0 NTU)"></div>
+                        </div>
+                        <div class="gauge-labels">
+                            <span>0 (Clear)</span>
+                            <span class="target-label">&le; 5.0 NTU Limit</span>
+                            <span>10+ (Turbid)</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card-footer">
+                    <div class="footer-stat">
+                        <span class="stat-label">Min:</span>
+                        <span class="stat-val" id="turbMin">--</span>
+                    </div>
+                    <div class="footer-stat">
+                        <span class="stat-label">Max:</span>
+                        <span class="stat-val" id="turbMax">--</span>
+                    </div>
+                    <div class="footer-stat">
+                        <span class="stat-label">Standard:</span>
+                        <span class="stat-val">&le; 5.0 NTU</span>
+                    </div>
+                    <div class="sensor-port-tag">ESP32 Pin: ADC1 (GPIO 35)</div>
+                </div>
+            </div>
+
+            <!-- 3. Water Temperature Sensor Card -->
+            <div class="sensor-card" id="tempCard">
+                <div class="card-header">
+                    <div class="sensor-identity">
+                        <div class="sensor-icon temp-icon">🌡️</div>
+                        <div>
+                            <h2 class="sensor-title">Water Temperature</h2>
+                            <span class="sensor-subtitle">Thermal State &amp; Microbial Climate</span>
+                        </div>
+                    </div>
+                    <span class="status-chip chip-error" id="tempStatusChip">Offline</span>
+                </div>
+
+                <div class="card-body">
+                    <div class="reading-row">
+                        <div class="reading-value" id="tempValue">--.-</div>
+                        <div class="reading-unit">°C</div>
+                        <span class="reading-secondary" id="tempFahrenheit">(--.- °F)</span>
+                    </div>
+                    <p class="status-interpretation" id="tempInterpretation">
+                        Waiting for initial telemetry packet...
+                    </p>
+
+                    <!-- Gauge Progress Visualizer -->
+                    <div class="gauge-container">
+                        <div class="gauge-track temp-track">
+                            <div class="gauge-marker" id="tempMarker" style="left: 50%;"></div>
+                            <div class="gauge-safe-zone" style="left: 40%; width: 20%;" title="Optimal Range (20°C - 30°C)"></div>
+                        </div>
+                        <div class="gauge-labels">
+                            <span>0°C (Cold)</span>
+                            <span class="target-label">20°C – 30°C Normal</span>
+                            <span>50°C (Hot)</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card-footer">
+                    <div class="footer-stat">
+                        <span class="stat-label">Min:</span>
+                        <span class="stat-val" id="tempMin">--</span>
+                    </div>
+                    <div class="footer-stat">
+                        <span class="stat-label">Max:</span>
+                        <span class="stat-val" id="tempMax">--</span>
+                    </div>
+                    <div class="footer-stat">
+                        <span class="stat-label">Standard:</span>
+                        <span class="stat-val">20°C – 30°C</span>
+                    </div>
+                    <div class="sensor-port-tag">ESP32 Pin: OneWire (GPIO 4)</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Composite Quality Evaluation Panel -->
+        <section class="composite-assessment-panel">
+            <div class="composite-left">
+                <div class="composite-icon">📊</div>
+                <div>
+                    <h3 class="composite-title">Composite Parameter Assessment</h3>
+                    <p class="composite-desc" id="compositeDetails">
+                        Monitoring baseline physical telemetry against configurable standards.
+                    </p>
+                </div>
+            </div>
+            <div class="composite-right">
+                <div class="overall-badge" id="overallStatusBadge">
+                    <span class="overall-dot"></span>
+                    <span id="overallStatusText">Awaiting Readings</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- Real-Time Charts Section (3 Separate Visualizations) -->
+        <section class="charts-section">
+            <div class="section-header">
+                <div>
+                    <h2 class="section-title">Live Parameter Telemetry Graphs</h2>
+                    <p class="section-subtitle">Real-time rolling visualization (Maintaining latest 50 historical points per metric)</p>
+                </div>
+                <div class="chart-legend-guide">
+                    <span class="legend-chip"><span class="legend-color-box ph-box"></span> pH Stream</span>
+                    <span class="legend-chip"><span class="legend-color-box turb-box"></span> Turbidity Stream</span>
+                    <span class="legend-chip"><span class="legend-color-box temp-box"></span> Temperature Stream</span>
+                </div>
+            </div>
+
+            <div class="charts-grid">
+                <!-- pH Chart -->
+                <div class="chart-card">
+                    <div class="chart-header">
+                        <div class="chart-title-wrap">
+                            <span class="chart-icon">🧪</span>
+                            <h3>pH vs. Time</h3>
+                        </div>
+                        <span class="chart-badge">Scale 0 - 14</span>
+                    </div>
+                    <div class="chart-container">
+                        <canvas id="phChart"></canvas>
+                    </div>
+                    <div class="chart-footer">
+                        <span>Benchmark Limits: <strong>6.5 – 8.5</strong></span>
+                        <span id="phChartLatest">Latest: --</span>
+                    </div>
+                </div>
+
+                <!-- Turbidity Chart -->
+                <div class="chart-card">
+                    <div class="chart-header">
+                        <div class="chart-title-wrap">
+                            <span class="chart-icon">🌊</span>
+                            <h3>Turbidity (NTU) vs. Time</h3>
+                        </div>
+                        <span class="chart-badge">Nephelometric NTU</span>
+                    </div>
+                    <div class="chart-container">
+                        <canvas id="turbidityChart"></canvas>
+                    </div>
+                    <div class="chart-footer">
+                        <span>Permissible Threshold: <strong>&le; 5.0 NTU</strong></span>
+                        <span id="turbidityChartLatest">Latest: --</span>
+                    </div>
+                </div>
+
+                <!-- Temperature Chart -->
+                <div class="chart-card">
+                    <div class="chart-header">
+                        <div class="chart-title-wrap">
+                            <span class="chart-icon">🌡️</span>
+                            <h3>Temperature (°C) vs. Time</h3>
+                        </div>
+                        <span class="chart-badge">Celsius (°C)</span>
+                    </div>
+                    <div class="chart-container">
+                        <canvas id="tempChart"></canvas>
+                    </div>
+                    <div class="chart-footer">
+                        <span>Optimal Ambient Range: <strong>20°C – 30°C</strong></span>
+                        <span id="tempChartLatest">Latest: --</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Historical Readings Table Section -->
+        <section class="table-section">
+            <div class="section-header">
+                <div>
+                    <h2 class="section-title">Historical Telemetry Log</h2>
+                    <p class="section-subtitle">Chronological record of sensor packets received with status classifications</p>
+                </div>
+                <div class="table-actions">
+                    <span class="records-count" id="recordsCountText">0 records logged</span>
+                    <button class="btn-sm btn-outline" id="refreshTableBtn">🔄 Refresh</button>
+                </div>
+            </div>
+
+            <div class="table-container">
+                <table class="telemetry-table" id="telemetryTable">
+                    <thead>
+                        <tr>
+                            <th># ID</th>
+                            <th>Timestamp</th>
+                            <th>pH Value</th>
+                            <th>Turbidity (NTU)</th>
+                            <th>Temperature (°C)</th>
+                            <th>Parameter Evaluation</th>
+                            <th>Data Source</th>
+                        </tr>
+                    </thead>
+                    <tbody id="telemetryTableBody">
+                        <tr class="empty-row">
+                            <td colspan="7">
+                                <div class="empty-state">
+                                    <span class="empty-icon">⏳</span>
+                                    <p>No sensor readings received yet.</p>
+                                    <small>Send data from your ESP32 or activate Preview Mode to view sample logs.</small>
+                                </div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Modals -->
+
+        <!-- 1. ESP32 Wi-Fi Setup Guide Modal -->
+        <div class="modal-overlay" id="setupModal" style="display: none;">
+            <div class="modal-window">
+                <div class="modal-header">
+                    <div class="modal-title-wrap">
+                        <span class="modal-icon">📶</span>
+                        <h3>ESP32 Hardware &amp; Wi-Fi Connection Guide</h3>
+                    </div>
+                    <button class="btn-close" id="closeSetupModalBtn">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <p>
+                        To transmit live data from your ESP32 microcontroller to this Flask server, ensure both devices are on the <strong>same Wi-Fi local area network (LAN)</strong>.
+                    </p>
+
+                    <div class="info-callout">
+                        <div class="callout-title">Detected Flask Server Ingestion Endpoint:</div>
+                        <div class="code-copy-row">
+                            <code id="serverEndpointDisplay">http://127.0.0.1:5000/api/sensor-data</code>
+                            <button class="btn-copy" id="copyEndpointBtn">Copy URL</button>
+                        </div>
+                    </div>
+
+                    <h4>1. Expected JSON Payload Format</h4>
+                    <pre class="code-block"><code>{
+  "ph": 7.00,
+  "turbidity": 1.20,
+  "temperature": 26.5
+}</code></pre>
+
+                    <h4>2. Recommended Pinout Wiring</h4>
+                    <table class="modal-table">
+                        <thead>
+                            <tr>
+                                <th>Hardware Module</th>
+                                <th>ESP32 Pin</th>
+                                <th>Pin Type</th>
+                                <th>Wiring Details &amp; Notes</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td>DS18B20 Temp Sensor (Waterproof)</td>
+                                <td><strong>GPIO 4</strong></td>
+                                <td>Digital (OneWire)</td>
+                                <td>Red to 3.3V, Black to GND, Yellow/Data to GPIO 4 (<strong>Requires 4.7kΩ pull-up</strong> between Data and 3.3V)</td>
+                            </tr>
+                            <tr>
+                                <td>16x2 I2C LCD Display Module</td>
+                                <td><strong>GPIO 21 (SDA) &amp; GPIO 22 (SCL)</strong></td>
+                                <td>I2C Bus</td>
+                                <td>VCC to 5V (VIN), GND to GND (Address 0x27 or 0x3F)</td>
+                            </tr>
+                            <tr>
+                                <td>Analog pH Sensor (E-201-C / SEN0161)</td>
+                                <td><strong>GPIO 34</strong></td>
+                                <td>ADC1 (Analog)</td>
+                                <td>VCC to 5V, GND to GND, AOUT to GPIO 34</td>
+                            </tr>
+                            <tr>
+                                <td>Turbidity Sensor (TS-300B / SEN0189)</td>
+                                <td><strong>GPIO 35</strong></td>
+                                <td>ADC1 (Analog)</td>
+                                <td>VCC to 5V, GND to GND, AOUT to GPIO 35</td>
+                            </tr>
+                            <tr>
+                                <td>VCC &amp; Common GND</td>
+                                <td><strong>VIN / 3V3 &amp; GND</strong></td>
+                                <td>Power</td>
+                                <td>Common ground is strictly required across all sensors and ESP32</td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                    <h4>3. Required Arduino Libraries</h4>
+                    <ul class="modal-list">
+                        <li><strong>DallasTemperature</strong> by Miles Burton (via Arduino Library Manager)</li>
+                        <li><strong>OneWire</strong> by Paul Stoffregen (via Arduino Library Manager)</li>
+                        <li><strong>LiquidCrystal_I2C</strong> by Frank de Brabander (via Arduino Library Manager)</li>
+                    </ul>
+
+                    <h4>4. Ready-to-Flash Arduino Code</h4>
+                    <p>
+                        The complete, tested sketch with LCD and temperature sensor is located at <code>esp32_firmware/esp32_water_monitor.ino</code>. Open it in the Arduino IDE, update your Wi-Fi SSID, Password, and Server IP, and upload to your ESP32 board!
+                    </p>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-primary" id="closeSetupModalFooterBtn">Done</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 2. Water Quality Standards & Thresholds Modal -->
+        <div class="modal-overlay" id="thresholdsModal" style="display: none;">
+            <div class="modal-window">
+                <div class="modal-header">
+                    <div class="modal-title-wrap">
+                        <span class="modal-icon">⚙️</span>
+                        <h3>Water Quality Standards &amp; Indicative Thresholds</h3>
+                    </div>
+                    <button class="btn-close" id="closeThresholdsModalBtn">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <p>
+                        Parameter assessments are calculated against the following reference guidelines. You can view standard benchmark criteria below:
+                    </p>
+
+                    <table class="modal-table">
+                        <thead>
+                            <tr>
+                                <th>Parameter</th>
+                                <th>Optimal Benchmark</th>
+                                <th>Acceptable Limit</th>
+                                <th>Reference Standard</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td><strong>pH</strong></td>
+                                <td>6.5 – 8.5</td>
+                                <td>6.0 – 9.0</td>
+                                <td>WHO Guidelines 4th Ed. / BIS IS 10500:2012</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Turbidity</strong></td>
+                                <td>&lt; 1.0 NTU</td>
+                                <td>&le; 5.0 NTU</td>
+                                <td>WHO Guidelines / BIS IS 10500:2012</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Temperature</strong></td>
+                                <td>20.0°C – 30.0°C</td>
+                                <td>15.0°C – 35.0°C</td>
+                                <td>Ambient Potable Water Standards</td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                    <div class="disclaimer-callout">
+                        <strong>Engineering &amp; Ethical Project Notice:</strong>
+                        Drinking water suitability cannot be established merely on these three parameters. A complete evaluation requires:
+                        <ul>
+                            <li>Microbiological assays for pathogenic bacteria (E. coli, fecal coliforms)</li>
+                            <li>Chemical testing for toxic heavy metals (Lead, Arsenic, Cadmium)</li>
+                            <li>Total Dissolved Solids (TDS) and electrical conductivity</li>
+                            <li>Organic pollutants, nitrates, fluorides, and chlorine residuals</li>
+                        </ul>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-primary" id="closeThresholdsModalFooterBtn">Close</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 3. Reset History Confirmation Modal -->
+        <div class="modal-overlay" id="resetModal" style="display: none;">
+            <div class="modal-window modal-sm">
+                <div class="modal-header">
+                    <div class="modal-title-wrap">
+                        <span class="modal-icon">🗑️</span>
+                        <h3>Confirm Reset History</h3>
+                    </div>
+                    <button class="btn-close" id="closeResetModalBtn">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <p>Are you sure you want to permanently clear all stored historical sensor readings from the database?</p>
+                    <p class="text-danger"><strong>This action cannot be undone.</strong> Consider downloading the CSV log first if you need to keep previous records.</p>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-ghost" id="cancelResetBtn">Cancel</button>
+                    <button class="btn btn-danger" id="confirmResetBtn">Clear All Data</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Footer -->
+        <footer class="app-footer">
+            <div class="footer-left">
+                <p><strong>IoT-Based Low-Cost Water Quality Monitoring System</strong></p>
+                <p>Engineering Project Demonstration | Python Flask &bull; ESP32 &bull; Chart.js</p>
+            </div>
+            <div class="footer-right">
+                <span class="system-status-indicator">
+                    <span class="pulse-dot"></span> Backend API: Active (Port 5000)
+                </span>
+            </div>
+        </footer>
+    </div>
+
+    <!-- Main JavaScript Application Logic -->
+    <script src="{{ url_for('static', filename='script.js') }}"></script>
+</body>
+</html>
