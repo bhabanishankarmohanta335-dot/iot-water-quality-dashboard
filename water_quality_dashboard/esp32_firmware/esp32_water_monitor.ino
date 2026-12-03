@@ -1,6 +1,7 @@
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
@@ -12,8 +13,10 @@
 const char* WIFI_SSID = "Dj";
 const char* WIFI_PASSWORD = "11111111";
 
-// Ingestion URL: Must match your laptop's current IP on hotspot "Dj"
-const char* SERVER_URL = "http://10.26.144.164:5000/api/sensor-data";
+// Live Public Cloud URL (works from any Wi-Fi network):
+const char* SERVER_URL = "https://iot-water-quality-dashboard-475f.onrender.com/api/sensor-data";
+// Local LAN fallback (uncomment if running locally only):
+// const char* SERVER_URL = "http://192.168.113.172:5000/api/sensor-data";
 
 // ==================================================
 // 2. SENSOR ENABLE SETTINGS
@@ -276,10 +279,16 @@ bool sendData(
     return false;
   }
 
+  WiFiClientSecure secureClient;
   HTTPClient http;
-  http.begin(SERVER_URL);
+  if (String(SERVER_URL).startsWith("https://")) {
+    secureClient.setInsecure(); // Allow HTTPS cloud endpoint without hardcoded root CA
+    http.begin(secureClient, SERVER_URL);
+  } else {
+    http.begin(SERVER_URL);
+  }
   http.addHeader("Content-Type", "application/json");
-  http.setTimeout(4000);
+  http.setTimeout(8000);
 
   String json = "{";
 
