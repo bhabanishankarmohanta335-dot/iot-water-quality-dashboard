@@ -18,6 +18,8 @@ import sqlite3
 import random
 import csv
 import io
+import queue
+import threading
 from datetime import datetime, timezone
 from flask import Flask, render_template, request, jsonify, Response, send_file
 from flask_cors import CORS
@@ -30,7 +32,7 @@ CORS(app)  # Enable Cross-Origin Resource Sharing for ESP32 & local clients
 # -----------------------------------------------------------------------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE_PATH = os.path.join(BASE_DIR, "water_quality.db")
-OFFLINE_TIMEOUT_SECONDS = 5  # Mark ESP32 offline if no data received within 5 seconds
+OFFLINE_TIMEOUT_SECONDS = 8  # Mark ESP32 offline if no data received within 8 seconds
 
 # Default Indicative Thresholds (Based on standard references, e.g. WHO / BIS IS 10500)
 # NOTE: These are indicative guidelines. Water safety requires comprehensive lab testing.
@@ -62,7 +64,7 @@ DEFAULT_THRESHOLDS = {
 
 active_thresholds = dict(DEFAULT_THRESHOLDS)
 
-# In-memory runtime telemetry state for ultra-fast polling
+# In-memory runtime telemetry state for ultra-fast polling & SSE push
 telemetry_state = {
     "latest_reading": None,
     "last_received_timestamp": None,
@@ -72,17 +74,36 @@ telemetry_state = {
     "total_readings_count": 0
 }
 
+# Thread-safe Server-Sent Events (SSE) subscriber queues for instantaneous browser updates
+sse_subscribers = []
+sse_lock = threading.Lock()
+
+def broadcast_telemetry(payload):
+    """Pushes a new telemetry snapshot instantaneously to all connected SSE browsers."""
+    msg = f"data: {json.dumps(payload)}\n\n"
+    with sse_lock:
+        dead_queues = []
+        for q in sse_subscribers:
+            try:
+                q.put_nowait(msg)
+            except queue.Full:
+                dead_queues.append(q)
+        for q in dead_queues:
+            if q in sse_subscribers:
+                sse_subscribers.remove(q)
+
 # -----------------------------------------------------------------------------
 # Database Setup & Helpers
 # -----------------------------------------------------------------------------
 def get_db():
-    conn = sqlite3.connect(DATABASE_PATH)
+    conn = sqlite3.connect(DATABASE_PATH, timeout=5.0)
     conn.row_factory = sqlite3.Row
     return conn
 
 def init_db():
     with get_db() as conn:
         cursor = conn.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL;")
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS readings (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -377,6 +398,9 @@ def receive_sensor_data():
         if telemetry_state["preview_mode"]:
             telemetry_state["preview_mode"] = False
 
+        # Push instantaneously to all open browser tabs via SSE
+        broadcast_telemetry(build_latest_payload())
+
         return jsonify({
             "status": "success",
             "message": "Telemetry reading stored successfully",
@@ -396,12 +420,8 @@ def receive_sensor_data():
             "message": f"Server processing error: {str(e)}"
         }), 500
 
-@app.route("/api/latest", methods=["GET"])
-def get_latest_reading():
-    """
-    Returns latest telemetry readings, ESP32 connection status,
-    and threshold states.
-    """
+def build_latest_payload():
+    """Builds the canonical telemetry & status dictionary for /api/latest and /api/stream."""
     now_epoch = time.time()
     last_epoch = telemetry_state.get("last_received_epoch", 0) or 0
     seconds_ago = round(now_epoch - last_epoch, 1) if last_epoch > 0 else None
@@ -427,9 +447,8 @@ def get_latest_reading():
     if telemetry_state["preview_mode"] and (latest is None or not latest.get("is_preview")):
         generate_preview_reading()
         latest = telemetry_state.get("latest_reading")
-        latest = telemetry_state.get("latest_reading")
 
-    return jsonify({
+    return {
         "status": "success",
         "esp32_status": esp32_status,
         "is_online": is_online,
@@ -442,7 +461,48 @@ def get_latest_reading():
         "latest": latest,
         "thresholds": active_thresholds,
         "disclaimer": "Thresholds are indicative guidelines based on standard references (e.g. WHO/BIS). Water safety cannot be determined solely by pH, turbidity, and temperature; comprehensive chemical and microbiological analysis is mandatory for drinking verification."
-    })
+    }
+
+@app.route("/api/latest", methods=["GET"])
+def get_latest_reading():
+    """
+    Returns latest telemetry readings, ESP32 connection status,
+    and threshold states.
+    """
+    return jsonify(build_latest_payload())
+
+@app.route("/api/stream", methods=["GET"])
+def stream_telemetry():
+    """Server-Sent Events (SSE) endpoint pushing ESP32 readings instantaneously."""
+    client_queue = queue.Queue(maxsize=20)
+    with sse_lock:
+        sse_subscribers.append(client_queue)
+
+    def event_stream():
+        try:
+            # Immediately emit current state on connect
+            yield f"data: {json.dumps(build_latest_payload())}\n\n"
+            while True:
+                try:
+                    msg = client_queue.get(timeout=15)
+                    yield msg
+                except queue.Empty:
+                    # Keep-alive comment to prevent proxy/browser idle timeouts
+                    yield ": keepalive\n\n"
+        finally:
+            with sse_lock:
+                if client_queue in sse_subscribers:
+                    sse_subscribers.remove(client_queue)
+
+    return Response(
+        event_stream(),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"
+        }
+    )
 
 @app.route("/api/history", methods=["GET"])
 def get_history():
