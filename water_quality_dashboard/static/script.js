@@ -8,12 +8,15 @@ document.addEventListener("DOMContentLoaded", () => {
     // -------------------------------------------------------------------------
     // Global State & Configuration
     // -------------------------------------------------------------------------
-    const POLLING_INTERVAL_MS = 2000; // 2 seconds update cycle
+    const POLLING_INTERVAL_MS = 2000; // Fallback poll interval (SSE pushes instantaneously)
+    const OFFLINE_TIMEOUT_SECONDS = 8;
     const MAX_CHART_POINTS = 50;      // Keep latest 50 readings in graph
 
     let isMonitoringActive = true;
     let pollingTimer = null;
-    let secondsAgoTicker = null;
+    let eventSource = null;
+    let lastRenderedReadingId = null;
+    let lastServerPacketReceivedAt = 0;
     let isPreviewMode = false;
 
     let minMaxTracker = {
@@ -129,7 +132,7 @@ document.addEventListener("DOMContentLoaded", () => {
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
-                animation: { duration: 400 },
+                animation: { duration: 120 },
                 interaction: {
                     intersect: false,
                     mode: "index"
@@ -362,21 +365,26 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     function updateMinMax(ph, turb, temp) {
-        if (minMaxTracker.ph.min === null || ph < minMaxTracker.ph.min) minMaxTracker.ph.min = ph;
-        if (minMaxTracker.ph.max === null || ph > minMaxTracker.ph.max) minMaxTracker.ph.max = ph;
+        if (ph !== null && !isNaN(ph)) {
+            if (minMaxTracker.ph.min === null || ph < minMaxTracker.ph.min) minMaxTracker.ph.min = ph;
+            if (minMaxTracker.ph.max === null || ph > minMaxTracker.ph.max) minMaxTracker.ph.max = ph;
+            phMin.textContent = minMaxTracker.ph.min.toFixed(2);
+            phMax.textContent = minMaxTracker.ph.max.toFixed(2);
+        }
 
-        if (minMaxTracker.turb.min === null || turb < minMaxTracker.turb.min) minMaxTracker.turb.min = turb;
-        if (minMaxTracker.turb.max === null || turb > minMaxTracker.turb.max) minMaxTracker.turb.max = turb;
+        if (turb !== null && !isNaN(turb)) {
+            if (minMaxTracker.turb.min === null || turb < minMaxTracker.turb.min) minMaxTracker.turb.min = turb;
+            if (minMaxTracker.turb.max === null || turb > minMaxTracker.turb.max) minMaxTracker.turb.max = turb;
+            turbMin.textContent = minMaxTracker.turb.min.toFixed(2);
+            turbMax.textContent = minMaxTracker.turb.max.toFixed(2);
+        }
 
-        if (minMaxTracker.temp.min === null || temp < minMaxTracker.temp.min) minMaxTracker.temp.min = temp;
-        if (minMaxTracker.temp.max === null || temp > minMaxTracker.temp.max) minMaxTracker.temp.max = temp;
-
-        phMin.textContent = minMaxTracker.ph.min.toFixed(2);
-        phMax.textContent = minMaxTracker.ph.max.toFixed(2);
-        turbMin.textContent = minMaxTracker.turb.min.toFixed(2);
-        turbMax.textContent = minMaxTracker.turb.max.toFixed(2);
-        tempMin.textContent = minMaxTracker.temp.min.toFixed(1);
-        tempMax.textContent = minMaxTracker.temp.max.toFixed(1);
+        if (temp !== null && !isNaN(temp) && temp > -100) {
+            if (minMaxTracker.temp.min === null || temp < minMaxTracker.temp.min) minMaxTracker.temp.min = temp;
+            if (minMaxTracker.temp.max === null || temp > minMaxTracker.temp.max) minMaxTracker.temp.max = temp;
+            tempMin.textContent = minMaxTracker.temp.min.toFixed(1);
+            tempMax.textContent = minMaxTracker.temp.max.toFixed(1);
+        }
     }
 
     function updateCompositeBadge(overallStatus, sensorErrors) {
@@ -433,11 +441,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
         history.forEach((row) => {
             const timeOnly = formatTimeOnly(row.timestamp);
+            const phVal = row.ph !== null ? parseFloat(row.ph) : null;
+            const turbVal = row.turbidity !== null ? parseFloat(row.turbidity) : null;
+            const tempVal = (row.temperature !== null && row.temperature > -100) ? parseFloat(row.temperature) : null;
+
             timeLabels.push(timeOnly);
-            phData.push(parseFloat(row.ph));
-            turbData.push(parseFloat(row.turbidity));
-            tempData.push(parseFloat(row.temperature));
-            updateMinMax(parseFloat(row.ph), parseFloat(row.turbidity), parseFloat(row.temperature));
+            phData.push(phVal);
+            turbData.push(turbVal);
+            tempData.push(tempVal);
+            updateMinMax(phVal, turbVal, tempVal);
+            if (row.id) lastRenderedReadingId = row.id;
         });
 
         if (phChartInstance) {
@@ -474,6 +487,40 @@ document.addEventListener("DOMContentLoaded", () => {
     // -------------------------------------------------------------------------
     // Historical Telemetry Table
     // -------------------------------------------------------------------------
+    function buildTableRowHtml(row) {
+        const isPrev = Boolean(row.is_preview);
+        const sourceBadge = isPrev
+            ? '<span class="source-badge source-preview">SAMPLE PREVIEW</span>'
+            : '<span class="source-badge source-esp32">ESP32 NODE</span>';
+
+        const phDisplay = row.ph !== null && !isNaN(row.ph) ? parseFloat(row.ph).toFixed(2) : '<span style="color:#ef4444; font-weight:600;">Disconnected</span>';
+        const turbDisplay = row.turbidity !== null && !isNaN(row.turbidity) ? `${parseFloat(row.turbidity).toFixed(2)} NTU` : '<span style="color:#ef4444; font-weight:600;">Disconnected</span>';
+        const tempDisplay = row.temperature !== null && !isNaN(row.temperature) && row.temperature > -100 ? `${parseFloat(row.temperature).toFixed(1)} °C` : '<span style="color:#ef4444; font-weight:600;">Disconnected</span>';
+
+        return `
+            <tr>
+                <td class="table-mono">#${row.id}</td>
+                <td>${row.timestamp}</td>
+                <td class="table-mono">${phDisplay}</td>
+                <td class="table-mono">${turbDisplay}</td>
+                <td class="table-mono">${tempDisplay}</td>
+                <td><span class="status-chip chip-optimal">${row.overall_status || 'Normal'}</span></td>
+                <td>${sourceBadge}</td>
+            </tr>
+        `;
+    }
+
+    function prependTableRow(row) {
+        if (!telemetryTableBody || !row) return;
+        const emptyRow = telemetryTableBody.querySelector(".empty-row");
+        if (emptyRow) telemetryTableBody.innerHTML = "";
+
+        telemetryTableBody.insertAdjacentHTML("afterbegin", buildTableRowHtml(row));
+        while (telemetryTableBody.rows.length > MAX_CHART_POINTS) {
+            telemetryTableBody.deleteRow(telemetryTableBody.rows.length - 1);
+        }
+    }
+
     function renderTableRows(history) {
         if (!history || history.length === 0) {
             telemetryTableBody.innerHTML = `
@@ -497,26 +544,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         let html = "";
         reversedHistory.forEach((row) => {
-            const isPrev = Boolean(row.is_preview);
-            const sourceBadge = isPrev
-                ? '<span class="source-badge source-preview">SAMPLE PREVIEW</span>'
-                : '<span class="source-badge source-esp32">ESP32 NODE</span>';
-
-            const phDisplay = row.ph !== null && !isNaN(row.ph) ? parseFloat(row.ph).toFixed(2) : '<span style="color:#ef4444; font-weight:600;">Disconnected</span>';
-            const turbDisplay = row.turbidity !== null && !isNaN(row.turbidity) ? `${parseFloat(row.turbidity).toFixed(2)} NTU` : '<span style="color:#ef4444; font-weight:600;">Disconnected</span>';
-            const tempDisplay = row.temperature !== null && !isNaN(row.temperature) && row.temperature > -100 ? `${parseFloat(row.temperature).toFixed(1)} °C` : '<span style="color:#ef4444; font-weight:600;">Disconnected</span>';
-
-            html += `
-                <tr>
-                    <td class="table-mono">#${row.id}</td>
-                    <td>${row.timestamp}</td>
-                    <td class="table-mono">${phDisplay}</td>
-                    <td class="table-mono">${turbDisplay}</td>
-                    <td class="table-mono">${tempDisplay}</td>
-                    <td><span class="status-chip chip-optimal">${row.overall_status || 'Normal'}</span></td>
-                    <td>${sourceBadge}</td>
-                </tr>
-            `;
+            html += buildTableRowHtml(row);
         });
 
         telemetryTableBody.innerHTML = html;
@@ -554,7 +582,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (streamText) {
             if (isOnline) {
-                streamText.textContent = isPreviewMode ? "PREVIEW SYNC (2s)" : "LIVE SYNC (2s)";
+                streamText.textContent = isPreviewMode ? "PREVIEW STREAM" : "LIVE STREAM (SSE)";
             } else {
                 streamText.textContent = "AWAITING ESP32";
             }
@@ -577,8 +605,9 @@ document.addEventListener("DOMContentLoaded", () => {
         // Last Received Timestamp & Ticker
         if (data.last_received_time) {
             lastDataReceivedTime.textContent = data.last_received_time;
-            const secondsAgo = data.seconds_ago !== null ? Math.round(data.seconds_ago) : 0;
+            const secondsAgo = data.seconds_ago !== null ? Math.max(0, Math.round(data.seconds_ago)) : 0;
             lastDataReceivedAgo.textContent = `(${secondsAgo}s ago)`;
+            lastServerPacketReceivedAt = Date.now() - (secondsAgo * 1000);
         } else {
             lastDataReceivedTime.textContent = "Awaiting first transmission...";
             lastDataReceivedAgo.textContent = "";
@@ -591,17 +620,15 @@ document.addEventListener("DOMContentLoaded", () => {
             updateMetricsCards(data.latest);
             updateLcdMirror(data.latest, isOnline);
 
-            // Append to chart if it's a new point with valid non-null telemetry
-            const timeLabel = formatTimeOnly(data.latest.timestamp);
-            const ph = data.latest.ph !== null ? parseFloat(data.latest.ph) : null;
-            const turb = data.latest.turbidity !== null ? parseFloat(data.latest.turbidity) : null;
-            const temp = data.latest.temperature !== null ? parseFloat(data.latest.temperature) : null;
+            const isNewReading = data.latest.id && data.latest.id !== lastRenderedReadingId;
+            if (isNewReading) {
+                lastRenderedReadingId = data.latest.id;
 
-            // Check if latest point is already on the chart to avoid duplicate ticks
-            const currentLabels = phChartInstance ? phChartInstance.data.labels : [];
-            const lastChartLabel = currentLabels[currentLabels.length - 1];
+                const timeLabel = formatTimeOnly(data.latest.timestamp);
+                const ph = data.latest.ph !== null ? parseFloat(data.latest.ph) : null;
+                const turb = data.latest.turbidity !== null ? parseFloat(data.latest.turbidity) : null;
+                const temp = (data.latest.temperature !== null && data.latest.temperature > -100) ? parseFloat(data.latest.temperature) : null;
 
-            if (timeLabel !== lastChartLabel) {
                 if (ph !== null && !isNaN(ph)) {
                     appendDataToChart(phChartInstance, timeLabel, ph);
                     document.getElementById("phChartLatest").textContent = `Latest: ${ph.toFixed(2)}`;
@@ -613,6 +640,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (temp !== null && !isNaN(temp)) {
                     appendDataToChart(tempChartInstance, timeLabel, temp);
                     document.getElementById("tempChartLatest").textContent = `Latest: ${temp.toFixed(1)} °C`;
+                }
+
+                prependTableRow(data.latest);
+                if (recordsCountText && data.total_records !== undefined) {
+                    recordsCountText.textContent = `${data.total_records} records logged`;
                 }
             }
         }
@@ -641,16 +673,40 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     // -------------------------------------------------------------------------
-    // Monitoring Controls (Start / Stop)
+    // Monitoring Controls (Start / Stop) & Instantaneous SSE Stream
     // -------------------------------------------------------------------------
+    function connectSseStream() {
+        if (eventSource) {
+            eventSource.close();
+            eventSource = null;
+        }
+        if (typeof EventSource === "undefined" || !isMonitoringActive) return;
+
+        eventSource = new EventSource("/api/stream");
+        eventSource.onmessage = (event) => {
+            if (!isMonitoringActive) return;
+            try {
+                const payload = JSON.parse(event.data);
+                handleLatestApiResponse(payload);
+            } catch (err) {
+                console.warn("SSE parse error:", err);
+            }
+        };
+        eventSource.onerror = () => {
+            // EventSource automatically reconnects; fallback poll continues seamlessly
+        };
+    }
+
     function startMonitoring() {
         isMonitoringActive = true;
         toggleMonitoringIcon.textContent = "⏸";
         toggleMonitoringText.textContent = "Pause Monitoring";
         toggleMonitoringBtn.classList.remove("btn-secondary");
         toggleMonitoringBtn.classList.add("btn-primary");
-        streamText.textContent = "LIVE SYNC (2s)";
+        streamText.textContent = "LIVE STREAM (SSE)";
         streamIcon.textContent = "📡";
+
+        connectSseStream();
 
         if (pollingTimer) clearInterval(pollingTimer);
         pollingTimer = setInterval(fetchLatestData, POLLING_INTERVAL_MS);
@@ -666,6 +722,10 @@ document.addEventListener("DOMContentLoaded", () => {
         streamText.textContent = "MONITORING PAUSED";
         streamIcon.textContent = "⏸";
 
+        if (eventSource) {
+            eventSource.close();
+            eventSource = null;
+        }
         if (pollingTimer) {
             clearInterval(pollingTimer);
             pollingTimer = null;
@@ -726,7 +786,9 @@ document.addEventListener("DOMContentLoaded", () => {
             const data = await res.json();
             resetModal.style.display = "none";
 
-            // Clear Min/Max
+            // Clear Min/Max & stream state
+            lastRenderedReadingId = null;
+            lastServerPacketReceivedAt = 0;
             minMaxTracker = {
                 ph: { min: null, max: null },
                 turb: { min: null, max: null },
@@ -826,16 +888,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Secondary timer to update the "X seconds ago" ticker every 1 second
     setInterval(() => {
-        const text = lastDataReceivedAgo.textContent;
-        const match = text.match(/\((\d+)s ago\)/);
-        if (match) {
-            const sec = parseInt(match[1]) + 1;
+        if (!lastServerPacketReceivedAt) return;
+        const sec = Math.max(0, Math.floor((Date.now() - lastServerPacketReceivedAt) / 1000));
+        if (lastDataReceivedAgo.textContent) {
             lastDataReceivedAgo.textContent = `(${sec}s ago)`;
-            // If offline threshold passed (> 5s), immediately switch to offline
-            if (sec > 5) {
-                clearToOfflineState();
-                if (offlineAlertBanner) offlineAlertBanner.style.display = "block";
-            }
+        }
+        // If offline threshold passed (> 8s) and not in preview mode, immediately switch to offline
+        if (sec > OFFLINE_TIMEOUT_SECONDS && !isPreviewMode) {
+            clearToOfflineState();
+            if (offlineAlertBanner) offlineAlertBanner.style.display = "block";
         }
     }, 1000);
 });
