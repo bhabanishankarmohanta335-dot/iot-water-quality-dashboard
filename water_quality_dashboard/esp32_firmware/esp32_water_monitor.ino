@@ -67,16 +67,21 @@ const float V_17_NTU = 1.55240;
 const float NTU_0 = 0.0;
 const float NTU_17 = 17.0;
 
+// Persistent HTTPS/HTTP client for low-latency keep-alive transmission
+WiFiClientSecure secureClient;
+HTTPClient http;
+bool httpInitialized = false;
+
 // ==================================================
 // 7. PH SENSOR READING
 // ==================================================
 
 float readPH(float &voltage, float &adcValue) {
 
-  // Take 10 readings
+  // Take 10 readings quickly (50 ms total)
   for (int i = 0; i < 10; i++) {
     phBuffer[i] = analogRead(PH_PIN);
-    delay(30);
+    delay(5);
   }
 
   // Bubble sort
@@ -114,12 +119,13 @@ float readPH(float &voltage, float &adcValue) {
 float readTurbidityVoltage() {
   long total = 0;
 
-  for (int i = 0; i < 50; i++) {
+  // 25 averaged samples (100 ms total instead of 1000 ms)
+  for (int i = 0; i < 25; i++) {
     total += analogReadMilliVolts(TURBIDITY_PIN);
-    delay(20);
+    delay(4);
   }
 
-  float voltage = (total / 50.0) / 1000.0;
+  float voltage = (total / 25.0) / 1000.0;
 
   return voltage;
 }
@@ -276,19 +282,24 @@ bool sendData(
 
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("[HTTP] WiFi Disconnected!");
+    http.end();
+    httpInitialized = false;
     return false;
   }
 
-  WiFiClientSecure secureClient;
-  HTTPClient http;
-  if (String(SERVER_URL).startsWith("https://")) {
-    secureClient.setInsecure(); // Allow HTTPS cloud endpoint without hardcoded root CA
-    http.begin(secureClient, SERVER_URL);
-  } else {
-    http.begin(SERVER_URL);
+  // Reuse persistent TLS/TCP connection for low-latency streaming
+  if (!httpInitialized) {
+    http.setReuse(true);
+    if (String(SERVER_URL).startsWith("https://")) {
+      secureClient.setInsecure(); // Allow HTTPS cloud endpoint without hardcoded root CA
+      http.begin(secureClient, SERVER_URL);
+    } else {
+      http.begin(SERVER_URL);
+    }
+    http.addHeader("Content-Type", "application/json");
+    http.setTimeout(5000);
+    httpInitialized = true;
   }
-  http.addHeader("Content-Type", "application/json");
-  http.setTimeout(8000);
 
   String json = "{";
 
@@ -319,6 +330,22 @@ bool sendData(
   Serial.println(json);
 
   int response = http.POST(json);
+
+  // If keep-alive socket was closed by cloud proxy, reconnect once immediately
+  if (response < 0) {
+    http.end();
+    http.setReuse(true);
+    if (String(SERVER_URL).startsWith("https://")) {
+      secureClient.setInsecure();
+      http.begin(secureClient, SERVER_URL);
+    } else {
+      http.begin(SERVER_URL);
+    }
+    http.addHeader("Content-Type", "application/json");
+    http.setTimeout(5000);
+    response = http.POST(json);
+  }
+
   bool success = (response >= 200 && response < 300);
 
   Serial.printf("[HTTP] Response Code: %d\n", response);
@@ -328,9 +355,9 @@ bool sendData(
     Serial.println(http.getString());
   } else {
     Serial.println(http.errorToString(response).c_str());
+    http.end();
+    httpInitialized = false;
   }
-
-  http.end();
 
   return success;
 }
@@ -362,9 +389,11 @@ void setup() {
   analogSetPinAttenuation(PH_PIN, ADC_11db);
   analogSetPinAttenuation(TURBIDITY_PIN, ADC_11db);
 
-  // Temperature initialization
+  // Temperature initialization (non-blocking async conversion = 0 ms wait in loop)
   pinMode(TEMP_PIN, INPUT_PULLUP);
   sensors.begin();
+  sensors.setWaitForConversion(false);
+  sensors.requestTemperatures();
 
   Serial.println("\n====================================");
   Serial.println("IoT WATER QUALITY MONITORING SYSTEM");
@@ -423,14 +452,15 @@ void loop() {
   }
 
   // --------------------------------
-  // 3. READ DS18B20 TEMPERATURE
+  // 3. READ DS18B20 TEMPERATURE (Async non-blocking)
   // --------------------------------
   float temperature = DEVICE_DISCONNECTED_C;
   bool tempConnected = false;
 
   if (ENABLE_TEMP) {
-    sensors.requestTemperatures();
     temperature = sensors.getTempCByIndex(0);
+    // Start next temperature conversion in background right away
+    sensors.requestTemperatures();
     tempConnected = (temperature != DEVICE_DISCONNECTED_C && temperature >= -55.0 && temperature <= 125.0);
   }
 
@@ -480,9 +510,21 @@ void loop() {
   Serial.println("-----------------------------------");
 
   // --------------------------------
-  // 5. SEND DATA TO WEB DASHBOARD
+  // 5. UPDATE LCD IMMEDIATELY & SEND DATA TO WEB DASHBOARD
   // --------------------------------
-  bool webSuccess = sendData(
+  static bool lastWebSuccess = false;
+  updateLCD(
+    phConnected,
+    ph,
+    turbConnected,
+    turbCalibrated,
+    turbidity,
+    tempConnected,
+    temperature,
+    lastWebSuccess
+  );
+
+  lastWebSuccess = sendData(
     phConnected,
     ph,
     turbConnected,
@@ -492,19 +534,5 @@ void loop() {
     temperature
   );
 
-  // --------------------------------
-  // 6. UPDATE LCD DISPLAY
-  // --------------------------------
-  updateLCD(
-    phConnected,
-    ph,
-    turbConnected,
-    turbCalibrated,
-    turbidity,
-    tempConnected,
-    temperature,
-    webSuccess
-  );
-
-  delay(2000);
+  delay(850); // ~1-second total telemetry cycle including sampling + keep-alive POST
 }
