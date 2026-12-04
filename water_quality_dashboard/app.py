@@ -265,9 +265,11 @@ def get_local_ip():
 # -----------------------------------------------------------------------------
 # Core API Endpoints
 # -----------------------------------------------------------------------------
-@app.route("/")
+@app.route("/", methods=["GET", "POST"])
 def index():
-    """Renders the main dashboard webpage."""
+    """Renders the main dashboard webpage on GET, or accepts ESP32 telemetry on POST /."""
+    if request.method == "POST":
+        return receive_sensor_data()
     return render_template("index.html")
 
 @app.route("/robots.txt", methods=["GET"])
