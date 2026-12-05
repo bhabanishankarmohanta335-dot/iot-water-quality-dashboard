@@ -76,13 +76,13 @@
             </div>
         </div>
 
-        <!-- System Offline Alert Banner (Shown when ESP32 hasn't sent data for > 12s in live mode) -->
+        <!-- System Offline Alert Banner (Shown when ESP32 hasn't sent data for > 25s in live mode) -->
         <div class="offline-alert-banner" id="offlineAlertBanner" style="display: none;">
             <div class="banner-content">
                 <span class="banner-icon">🚨</span>
                 <div class="banner-text">
                     <strong>ESP32 TELEMETRY OFFLINE:</strong>
-                    No data received from ESP32 node within timeout threshold (12s). Check Wi-Fi connection, power supply, and server URL.
+                    No data received from ESP32 node within timeout threshold (25s). Check Wi-Fi connection, power supply, and server URL.
                 </div>
                 <button class="btn-sm btn-outline-light" id="openSetupGuideBtn2">View ESP32 Setup Guide</button>
             </div>
