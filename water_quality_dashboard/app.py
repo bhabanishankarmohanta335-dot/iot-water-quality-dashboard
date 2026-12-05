@@ -32,7 +32,7 @@ CORS(app)  # Enable Cross-Origin Resource Sharing for ESP32 & local clients
 # -----------------------------------------------------------------------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE_PATH = os.path.join(BASE_DIR, "water_quality.db")
-OFFLINE_TIMEOUT_SECONDS = 8  # Mark ESP32 offline if no data received within 8 seconds
+OFFLINE_TIMEOUT_SECONDS = 12  # Allow cloud HTTPS round-trips up to 12s before marking ESP32 offline
 
 # Default Indicative Thresholds (Based on standard references, e.g. WHO / BIS IS 10500)
 # NOTE: These are indicative guidelines. Water safety requires comprehensive lab testing.
@@ -271,6 +271,11 @@ def index():
     if request.method == "POST":
         return receive_sensor_data()
     return render_template("index.html")
+
+@app.route("/health", methods=["GET"])
+def health_check():
+    """Lightweight wake-up / health probe endpoint for ESP32 startup."""
+    return jsonify({"status": "ok", "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}), 200
 
 @app.route("/robots.txt", methods=["GET"])
 def robots_txt():
