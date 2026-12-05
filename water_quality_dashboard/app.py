@@ -32,7 +32,7 @@ CORS(app)  # Enable Cross-Origin Resource Sharing for ESP32 & local clients
 # -----------------------------------------------------------------------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE_PATH = os.path.join(BASE_DIR, "water_quality.db")
-OFFLINE_TIMEOUT_SECONDS = 12  # Allow cloud HTTPS round-trips up to 12s before marking ESP32 offline
+OFFLINE_TIMEOUT_SECONDS = 25  # Allow mobile hotspot + cloud TLS jitter up to 25s before marking offline
 
 # Default Indicative Thresholds (Based on standard references, e.g. WHO / BIS IS 10500)
 # NOTE: These are indicative guidelines. Water safety requires comprehensive lab testing.
