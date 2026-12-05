@@ -8,8 +8,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // -------------------------------------------------------------------------
     // Global State & Configuration
     // -------------------------------------------------------------------------
-    const POLLING_INTERVAL_MS = 2000; // Fallback poll interval (SSE pushes instantaneously)
-    const OFFLINE_TIMEOUT_SECONDS = 12;
+    const POLLING_INTERVAL_MS = 4000; // Fallback poll interval (SSE pushes instantaneously)
+    const OFFLINE_TIMEOUT_SECONDS = 25;
     const MAX_CHART_POINTS = 50;      // Keep latest 50 readings in graph
 
     let isMonitoringActive = true;
@@ -17,6 +17,8 @@ document.addEventListener("DOMContentLoaded", () => {
     let eventSource = null;
     let lastRenderedReadingId = null;
     let lastServerPacketReceivedAt = 0;
+    let isFetchingLatest = false;
+    let consecutivePollErrors = 0;
     let isPreviewMode = false;
 
     let minMaxTracker = {
@@ -554,21 +556,30 @@ document.addEventListener("DOMContentLoaded", () => {
     // API Polling Engine (Every 2 Seconds)
     // -------------------------------------------------------------------------
     async function fetchLatestData() {
-        if (!isMonitoringActive) return;
+        if (!isMonitoringActive || isFetchingLatest) return;
+        isFetchingLatest = true;
 
         try {
             const response = await fetch("/api/latest", { cache: "no-store" });
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
             const data = await response.json();
+            consecutivePollErrors = 0;
             handleLatestApiResponse(data);
         } catch (err) {
+            consecutivePollErrors++;
             console.warn("Polling error:", err);
-            handleConnectionError();
+            const sseHealthy = eventSource && eventSource.readyState === EventSource.OPEN;
+            if (!sseHealthy && consecutivePollErrors >= 3) {
+                handleConnectionError();
+            }
+        } finally {
+            isFetchingLatest = false;
         }
     }
 
     function handleLatestApiResponse(data) {
+        consecutivePollErrors = 0;
         // 1. Connection Status & Badges
         const isOnline = data.is_online;
         isPreviewMode = data.preview_mode;
