@@ -9,7 +9,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // Global State & Configuration
     // -------------------------------------------------------------------------
     const POLLING_INTERVAL_MS = 2000; // Fallback poll interval (SSE pushes instantaneously)
-    const OFFLINE_TIMEOUT_SECONDS = 8;
+    const OFFLINE_TIMEOUT_SECONDS = 12;
     const MAX_CHART_POINTS = 50;      // Keep latest 50 readings in graph
 
     let isMonitoringActive = true;
