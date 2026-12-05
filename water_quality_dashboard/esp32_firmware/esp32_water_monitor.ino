@@ -67,11 +67,6 @@ const float V_17_NTU = 1.55240;
 const float NTU_0 = 0.0;
 const float NTU_17 = 17.0;
 
-// Persistent HTTPS/HTTP client for low-latency keep-alive transmission
-WiFiClientSecure secureClient;
-HTTPClient http;
-bool httpInitialized = false;
-
 // ==================================================
 // 7. PH SENSOR READING
 // ==================================================
@@ -267,8 +262,31 @@ void connectWiFi() {
 }
 
 // ==================================================
-// 13. SEND DATA TO FLASK DASHBOARD
+// 13. WAKE CLOUD SERVER & SEND DATA TO DASHBOARD
 // ==================================================
+
+void wakeCloudServer() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  Serial.println("[HTTP] Waking Render server (up to 25s if sleeping)...");
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Waking Cloud...");
+
+  WiFiClientSecure wakeClient;
+  HTTPClient wakeHttp;
+  if (String(SERVER_URL).startsWith("https://")) {
+    wakeClient.setInsecure();
+    wakeHttp.begin(wakeClient, "https://iot-water-quality-dashboard-475f.onrender.com/health");
+  } else {
+    wakeHttp.begin(SERVER_URL);
+  }
+  wakeHttp.setTimeout(25000);
+  int code = wakeHttp.GET();
+  Serial.printf("[HTTP] Wakeup Status: %d\n", code);
+  wakeHttp.end();
+  lcd.clear();
+}
 
 bool sendData(
   bool phConnected,
@@ -279,27 +297,25 @@ bool sendData(
   bool tempConnected,
   float temperature
 ) {
+  static int consecutiveFailures = 0;
 
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("[HTTP] WiFi Disconnected!");
-    http.end();
-    httpInitialized = false;
     return false;
   }
 
-  // Reuse persistent TLS/TCP connection for low-latency streaming
-  if (!httpInitialized) {
-    http.setReuse(true);
-    if (String(SERVER_URL).startsWith("https://")) {
-      secureClient.setInsecure(); // Allow HTTPS cloud endpoint without hardcoded root CA
-      http.begin(secureClient, SERVER_URL);
-    } else {
-      http.begin(SERVER_URL);
-    }
-    http.addHeader("Content-Type", "application/json");
-    http.setTimeout(5000);
-    httpInitialized = true;
+  WiFiClientSecure client;
+  HTTPClient req;
+  req.setReuse(false); // Avoid stale TLS socket hangs behind Cloudflare/Render proxy
+  req.setTimeout(15000); // 15s timeout to tolerate mobile hotspot + cloud cold-start latency
+
+  if (String(SERVER_URL).startsWith("https://")) {
+    client.setInsecure(); // Allow HTTPS cloud endpoint without hardcoded root CA
+    req.begin(client, SERVER_URL);
+  } else {
+    req.begin(SERVER_URL);
   }
+  req.addHeader("Content-Type", "application/json");
 
   String json = "{";
 
@@ -329,34 +345,31 @@ bool sendData(
   Serial.println("\n[HTTP] Dashboard Payload:");
   Serial.println(json);
 
-  int response = http.POST(json);
-
-  // If keep-alive socket was closed by cloud proxy, reconnect once immediately
-  if (response < 0) {
-    http.end();
-    http.setReuse(true);
-    if (String(SERVER_URL).startsWith("https://")) {
-      secureClient.setInsecure();
-      http.begin(secureClient, SERVER_URL);
-    } else {
-      http.begin(SERVER_URL);
-    }
-    http.addHeader("Content-Type", "application/json");
-    http.setTimeout(5000);
-    response = http.POST(json);
-  }
-
+  int response = req.POST(json);
   bool success = (response >= 200 && response < 300);
 
   Serial.printf("[HTTP] Response Code: %d\n", response);
 
   if (response > 0) {
     Serial.print("[HTTP] Server Response: ");
-    Serial.println(http.getString());
+    Serial.println(req.getString());
   } else {
-    Serial.println(http.errorToString(response).c_str());
-    http.end();
-    httpInitialized = false;
+    Serial.printf("[HTTP] Error: %s\n", req.errorToString(response).c_str());
+  }
+
+  req.end();
+
+  if (success) {
+    consecutiveFailures = 0;
+  } else {
+    consecutiveFailures++;
+    if (consecutiveFailures >= 3) {
+      Serial.println("[WiFi] 3 consecutive HTTP failures. Reconnecting WiFi...");
+      consecutiveFailures = 0;
+      WiFi.disconnect();
+      delay(300);
+      connectWiFi();
+    }
   }
 
   return success;
@@ -405,6 +418,7 @@ void setup() {
   Serial.println(sensors.getDeviceCount());
 
   connectWiFi();
+  wakeCloudServer();
 }
 
 // ==================================================
